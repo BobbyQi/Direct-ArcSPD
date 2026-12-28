@@ -1,0 +1,12 @@
+*
+!*/
+!*.py
+!README.md
+!.gitignore
+!requirements.txt
+data/
+results/
+outputs/
+.venv/
+__pycache__/
+vendor/
