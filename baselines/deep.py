@@ -17,6 +17,14 @@ from direct_arcspd.sampling import indices as frames
 N_ROIS = 200
 
 
+def standardize_view(x, axis):
+    """Standardize selected frames before padding, without altering the input."""
+    mean = x.mean(axis=axis, keepdims=True, dtype=np.float64)
+    sd = x.std(axis=axis, keepdims=True, dtype=np.float64)
+    sd[sd < 1e-6] = 1
+    return ((x - mean) / sd).astype(np.float32)
+
+
 def seed_all(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -189,7 +197,7 @@ def train_model(
                         for i, run, start in zip(indices_np, runs, starts)
                     ]
                 )
-                return model(torch.from_numpy(values).to(device), cov)
+                return model(torch.from_numpy(standardize_view(values, -1)).to(device), cov)
             rows = []
             for run in range(4):
                 # The public HCP BolT configuration uses 600 points.  Average
@@ -202,7 +210,7 @@ def train_model(
                         ],
                         np.float32,
                     )
-                    rows.append(model(torch.from_numpy(values).to(device), cov))
+                    rows.append(model(torch.from_numpy(standardize_view(values, -1)).to(device), cov))
             return torch.stack(rows).mean(0)
         values = torch.from_numpy(np.asarray(matrices[indices_np], np.float32)).to(
             device
@@ -267,9 +275,9 @@ def _varconet_views(timeseries, indices, max_length, rng):
             length = int(rng.integers(80, max_length + 1))
             start = int(rng.integers(0, 1200 - length + 1))
             view = np.zeros((max_length, N_ROIS), np.float32)
-            view[:length] = np.asarray(
-                timeseries[index, run, :, start : start + length], np.float32
-            ).T
+            view[:length] = standardize_view(
+                timeseries[index, run, :, start : start + length].T, 0
+            )
             batches[branch].append(view)
     return tuple(torch.from_numpy(np.stack(values)) for values in batches)
 
@@ -283,7 +291,7 @@ def _varconet_fixed_views(timeseries, indices, max_length):
             timeseries[np.asarray(indices, int), run, :, start : start + max_length],
             np.float32,
         ).transpose(0, 2, 1)
-        views.append(value)
+        views.append(standardize_view(value, 1))
     return views
 
 
@@ -650,6 +658,7 @@ def encode(model, x, ids, key):
         z = torch.zeros(
             len(batch) * 4 * parts, 320, 200, device=next(model.parameters()).device
         )
+        v = standardize_view(v, 1)
         z[:, :width] = torch.from_numpy(v.reshape(-1, width, 200))
         result.append(model(z).reshape(len(batch), 4 * parts, -1).mean(1).cpu().numpy())
     return np.vstack(result)
@@ -681,9 +690,7 @@ def run(data, name, keys):
     )
     raw = matrices = None
     if name in ("bolt", "varconet"):
-        raw = np.empty((data.n, 4, 200, 1200), "f2")
-        for i in range(data.n):
-            raw[i] = data.series(i).transpose(0, 2, 1)
+        raw = data.raw.transpose(0, 1, 3, 2)
     else:
         matrices = np.zeros((data.n, 200, 200), "f")
         a, b = np.triu_indices(200, 1)

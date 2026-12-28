@@ -19,22 +19,33 @@ def correlation(m):
     return (a + a.T) * 0.5
 
 
-def estimate(x):
+def estimate(x, dtype=np.float32):
     """Time by region array to OAS correlation."""
     x = x.astype(float, copy=True)
     x -= x.mean(0)
     s = x.std(0, ddof=1)
     if np.any(s < 1e-8):
         raise ValueError("Near-constant regional series")
-    return correlation(oas(x / s, assume_centered=True)[0]).astype("f")
+    return correlation(oas(x / s, assume_centered=True)[0]).astype(dtype)
+
+
+def stabilize_spd(m):
+    """Symmetrize and bound eigenvalues before inversion."""
+    a = np.asarray(m, dtype=np.float64)
+    a = (a + a.T) * 0.5
+    e, u = np.linalg.eigh(a)
+    floor = 1e-7 * max(e[-1], 1.0)
+    if e[0] < floor:
+        a = (u * np.maximum(e, floor)) @ u.T
+        a = (a + a.T) * 0.5
+    return a
 
 
 def vector(m, log=True):
     """Upper triangle in row-major order, off-diagonals scaled by sqrt(2)."""
     if log:
         e, u = np.linalg.eigh((m.astype(float) + m.T.astype(float)) * 0.5)
-        if e.min() <= 0:
-            raise ValueError("Non-positive eigenvalue")
+        e = np.maximum(e, 1e-7 * max(e[-1], 1.0))
         m = (u * np.log(e)) @ u.T
     i, j = np.triu_indices(len(m))
     v = m[i, j].copy()
@@ -68,7 +79,10 @@ def weights(m, n, T, mode):
     return 0.5 / len(w) + 0.5 * w / w.sum()
 
 
-def consensus(runs, dataset="hcp", label="full", subject=0, mode="Full", scale=None):
+def consensus(
+    runs, dataset="hcp", label="full", subject=0, mode="Full", scale=None,
+    *, single_view_weights=False,
+):
     """Input [runs, frames, regions] or [frames, regions]. Return matrix and weights."""
     x = np.asarray(runs)
     if x.ndim == 2:
@@ -92,7 +106,8 @@ def consensus(runs, dataset="hcp", label="full", subject=0, mode="Full", scale=N
         raise ValueError("No valid windows")
     m = np.stack(views)
     w = weights(m, counts, T, mode)
-    if dataset == "abide":
+    # The four-run single-view reference in Figure 5A used float32 weights.
+    if dataset == "abide" or single_view_weights:
         w = w.astype("f")
     a = np.einsum("v,vij->ij", w, m, optimize=True).astype(float)
     return (a + a.T) * 0.5, w
@@ -115,7 +130,8 @@ def representation(runs, dataset="hcp", label="full", subject=0, variant="Full")
         raise ValueError(variant)
     a, _ = consensus(runs, dataset, label, subject, mode, scale)
     return vector(
-        a if variant == "CorrLog" else correlation(np.linalg.inv(a)), variant != "Raw"
+        a if variant == "CorrLog" else correlation(np.linalg.inv(stabilize_spd(a))),
+        variant != "Raw",
     )
 
 

@@ -19,7 +19,7 @@ class Cohort:
         # Reject cached features if the ordered cohort or signal file changes.
         import hashlib
 
-        sig = hashlib.sha256()
+        sig = hashlib.sha256(b"mask-first-v1:relative-spd-floor")
         for f in (
             self.path / "cohort.npz",
             self.path / "runs.npy",
@@ -30,8 +30,10 @@ class Cohort:
                     for block in iter(lambda: stream.read(4 * 1024**2), b""):
                         sig.update(block)
         marker = self.out / "input.sha256"
+        if not marker.exists() and any(self.out.iterdir()):
+            raise ValueError("Unversioned outputs. Choose a new output directory.")
         if marker.exists() and marker.read_text() != sig.hexdigest():
-            raise ValueError("Cohort changed. Choose a new output directory.")
+            raise ValueError("Cohort or preprocessing protocol changed. Choose a new output directory.")
         marker.write_text(sig.hexdigest())
         self.y = a["y"].astype(float)
         self.cov = a["cov"]
@@ -76,15 +78,8 @@ class Cohort:
         return self.raw[i, :, : self.lengths[i]].astype("f")
 
     def series(self, i):
-        x = self.runs(i)
-        if self.name == "hcp":
-            sd = x.std(1, keepdims=True, dtype=float)
-            mean = x.mean(1, keepdims=True, dtype=float)
-            if self.stats32[i]:
-                mean, sd = mean.astype("f"), sd.astype("f")
-            sd[sd < 1e-6] = 1
-            x = ((x - mean) / sd).clip(-12, 12).astype("f2").astype("f")
-        return x
+        """Return unscaled runs. Compute statistics only after selecting frames."""
+        return self.runs(i)
 
     def features(self, variant="Full", duration=False, full_only=False):
         folder = self.out / variant

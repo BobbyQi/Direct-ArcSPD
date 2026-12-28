@@ -10,7 +10,8 @@ from direct_arcspd.features import (
     matrix,
     normalize,
     vector,
-    representation,
+    consensus,
+    stabilize_spd,
 )
 from direct_arcspd.sampling import segment_label
 
@@ -86,15 +87,27 @@ def stability(features, ids=slice(None)):
     )
 
 
+def session_runs(data, i):
+    """Reproduce the original complete-run cache for Figure 6 only."""
+    x = data.runs(i)
+    mean = x.mean(1, keepdims=True, dtype=float)
+    sd = x.std(1, keepdims=True, dtype=float)
+    if data.stats32[i]:
+        mean, sd = mean.astype("f"), sd.astype("f")
+    sd[sd < 1e-6] = 1
+    return np.clip((x - mean) / sd, -12, 12).astype("f2").astype("f")
+
+
 def pair_profiles(runs):
     mats = []
     for run in runs:
-        e, u = np.linalg.eigh(matrix(vector(estimate(run))))
+        e, u = np.linalg.eigh(matrix(vector(estimate(run, dtype=np.float64))))
         mats.append((u * np.exp(e)) @ u.T)
     for i in (0, 2):
         c = correlation(np.mean(mats[i : i + 2], axis=0))
         edges = np.arctanh(c[np.triu_indices(len(c), 1)].clip(-0.999999, 0.999999))
-        yield edges.astype("f"), vector(c), vector(correlation(np.linalg.inv(c)))
+        precision = correlation(np.linalg.inv(stabilize_spd(c)))
+        yield edges.astype("f"), vector(c), vector(precision)
 
 
 def run(data):
@@ -105,7 +118,7 @@ def run(data):
     z.groupby(["points", z.run.eq(z.reference).rename("same_run")]).mean().drop(
         columns=["start", "run", "reference"]
     ).to_csv(data.out / "identification.csv")
-    bank = [list(pair_profiles(data.runs(i))) for i in range(data.n)]
+    bank = [list(pair_profiles(session_runs(data, i))) for i in range(data.n)]
     rows = []
     for k, m in enumerate(["OAS", "CorrLog", "DirectLog"]):
         a, b = [
@@ -128,15 +141,13 @@ def four_run_reference(data):
     j += j >= i
 
     def profiles(length, start):
-        x = np.stack(
-            [
-                representation(
-                    data.series(k)[:, start : start + length], variant="SS1200"
-                )
-                for k in range(data.n)
-            ]
-        )
-        return normalize(x, np.float32)
+        rows = []
+        for k in range(data.n):
+            segment = data.runs(k)[:, start : start + length]
+            # Scale 1200 spans the entire retained segment, one view per run.
+            c, _ = consensus(segment, scale=1200, single_view_weights=True)
+            rows.append(vector(correlation(np.linalg.inv(stabilize_spd(c)))))
+        return normalize(np.stack(rows), np.float32)
 
     def geometry(x):
         return np.concatenate(
